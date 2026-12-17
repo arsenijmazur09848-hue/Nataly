@@ -10,7 +10,7 @@
 
 ```
 index.html            основная открытка
-a.html                дружеский вариант
+a.html               
 assets/
   app.js · style.css · theme.js
   audio/              theme.mp3, purr.mp3
