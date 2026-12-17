@@ -1,6 +1,7 @@
 (() => {
   const V = window.VARIANT || 'friend';
   const FROM = window.FROM || '';
+  const ASSETS = new URL('.', document.currentScript.src);
 
   /* ================= content ================= */
   const WISHES = [
@@ -50,9 +51,9 @@
   const wait = ms => new Promise(r => setTimeout(r, ms));
   let current = null;
   function go(id) {
-    if (current) current.classList.remove('on');
+    if (current) { current.classList.remove('on'); current.inert = true; }
     current = $(id);
-    current.classList.add('on');
+    current.inert = false; current.classList.add('on');
     const fn = ENTER[id];
     if (fn) fn();
   }
@@ -60,6 +61,9 @@
 
   /* ================= audio (all synthesized, original) ================= */
   const AU = { ctx: null, hooks: {}, muted: false };
+  const themeData = window.NATALY_THEME ? fetch(window.NATALY_THEME).then(r => { if (!r.ok) throw Error('Theme unavailable'); return r.arrayBuffer(); }).catch(() => null) : Promise.resolve(null);
+  const purrData = fetch(new URL('audio/purr.mp3', ASSETS)).then(r => { if (!r.ok) throw Error('Purr unavailable'); return r.arrayBuffer(); }).catch(() => null);
+  let themeBuffer = null, themeSource = null, themeGain = null, suspenseTimer = null, themeReady = Promise.resolve(), purrBuffer = null;
   function audioInit() {
     if (AU.ctx) { AU.ctx.resume && AU.ctx.resume(); return; }
     const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
@@ -73,12 +77,15 @@
     const wet = ctx.createGain(); wet.gain.value = .6; AU.bus.connect(rev); rev.connect(wet); wet.connect(AU.music);
     const dl = ctx.createDelay(1); dl.delayTime.value = .42; const fb = ctx.createGain(); fb.gain.value = .3;
     const dw = ctx.createGain(); dw.gain.value = .28; AU.bus.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(dw); dw.connect(AU.music);
+    ctx.resume().catch(() => {});
+    themeReady = themeData.then(data => data && ctx.decodeAudioData(data)).then(buffer => { themeBuffer = buffer; }).catch(() => {});
+    purrData.then(data => data && ctx.decodeAudioData(data)).then(buffer => { purrBuffer = buffer; }).catch(() => {});
     $('#mute').classList.remove('hidden');
   }
   const T = () => AU.ctx.currentTime;
   const N = m => 440 * Math.pow(2, (m - 69) / 12);
   function musicLevel(v, t = 2) {
-    if (!AU.ctx) return; const g = AU.music.gain;
+    if (!AU.ctx) return; const g = themeSource && themeGain ? themeGain.gain : AU.music.gain;
     g.cancelScheduledValues(T()); g.setValueAtTime(g.value, T()); g.linearRampToValueAtTime(v, T() + t);
   }
   function pluck(f, vel = .2) {
@@ -121,26 +128,63 @@
     };
     tick(); seq = setInterval(tick, STEP);
   }
+  // Original retro-synth cue, deliberately not a reconstruction of any series theme.
+  function suspenseNote(m, dur, level, bass = false) {
+    if (!AU.ctx) return;
+    const ctx = AU.ctx, t = T(), o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    o.type = bass ? 'triangle' : 'sawtooth'; o.frequency.value = N(m);
+    f.type = 'lowpass'; f.frequency.setValueAtTime(bass ? 410 : 1500, t); f.frequency.exponentialRampToValueAtTime(bass ? 105 : 380, t + dur); f.Q.value = 2.8;
+    g.gain.setValueAtTime(.0001,t); g.gain.linearRampToValueAtTime(level,t+.026); g.gain.exponentialRampToValueAtTime(.0001,t+dur);
+    o.connect(f); f.connect(g); g.connect(AU.bus); o.start(t); o.stop(t+dur+.02);
+  }
+  function startLightsMusic() {
+    if (!AU.ctx) return;
+    if (themeBuffer) {
+      themeSource = AU.ctx.createBufferSource(); themeSource.buffer = themeBuffer;
+      themeGain = AU.ctx.createGain(); themeGain.gain.value = .65;
+      themeSource.connect(themeGain); themeGain.connect(AU.out);
+      themeSource.loop = true; themeSource.start(T());
+      return;
+    }
+    musicLevel(.7,.12);
+    const chords = [[45,52,55,60,62,64],[41,48,53,57,60,64],[47,50,54,57,62,66],[40,47,52,55,59,62]];
+    const phrase = [0,2,4,1,5,3,2,4,1,3,5,2]; let step = 0;
+    const tick = () => {
+      const ch = chords[Math.floor(step/12)%chords.length];
+      if (step%6 === 0) suspenseNote(ch[0]-12,.85,.27,true);
+      suspenseNote(ch[phrase[step%12]]+12,.35,.095);
+      if (step%12 === 0) pad([ch[0],ch[2],ch[3]],3.1);
+      step++;
+    };
+    tick(); suspenseTimer = setInterval(tick, 260);
+  }
+  function finishLightsMusic() {
+    if (suspenseTimer) { clearInterval(suspenseTimer); suspenseTimer = null; }
+    if (themeSource) { musicLevel(.27, 1.8); return; }
+    musicLevel(.27, 1.8); startAmbient();
+  }
+  function letterMusic() {
+    if (themeSource) {
+      const src = themeSource; themeSource = null;
+      themeGain.gain.setTargetAtTime(0,T(),.5); setTimeout(() => { try { src.stop(); } catch (_) {} },2300);
+    }
+    startAmbient(); musicLevel(.24,2.1);
+  }
+  // Real recorded cat (Bertie), processed to reduce room noise, played as a soft loop.
   let purr = null;
   function purrStart() {
-    if (!AU.ctx || purr) return; const ctx = AU.ctx, t = T();
-    const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
-    const am = ctx.createGain(); am.gain.value = .5;
-    const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.type = 'triangle'; lfo.frequency.value = 23; lg.gain.value = .5;
-    lfo.connect(lg); lg.connect(am.gain);
-    const hum = ctx.createOscillator(); hum.frequency.value = 46; const hg = ctx.createGain(); hg.gain.value = .25; hum.connect(hg); hg.connect(am);
-    const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1.1, t + .35);
-    src.connect(lp); lp.connect(am); am.connect(g); g.connect(AU.out);
-    src.start(t); lfo.start(t); hum.start(t);
-    purr = { src, lfo, hum, g };
+    if (!AU.ctx || purr || !purrBuffer) return;
+    const ctx = AU.ctx, t = T(), src = ctx.createBufferSource(), gain = ctx.createGain();
+    src.buffer = purrBuffer; src.loop = true; src.loopStart = .12; src.loopEnd = Math.max(.2,purrBuffer.duration-.12);
+    gain.gain.setValueAtTime(0,t); gain.gain.linearRampToValueAtTime(.8,t+.25);
+    src.connect(gain); gain.connect(AU.out); src.start(t,.12);
+    purr={src,gain}; musicLevel(.075,.35);
   }
   function purrStop() {
-    if (!purr) return; const p = purr; purr = null; const t = T();
-    p.g.gain.cancelScheduledValues(t); p.g.gain.setValueAtTime(p.g.gain.value, t); p.g.gain.linearRampToValueAtTime(0, t + .4);
-    setTimeout(() => { p.src.stop(); p.lfo.stop(); p.hum.stop(); }, 500);
+    if (!purr) return;
+    const p=purr; purr=null; const t=T();
+    p.gain.gain.cancelScheduledValues(t); p.gain.gain.setValueAtTime(p.gain.gain.value,t);
+    p.gain.gain.linearRampToValueAtTime(0,t+.4); p.src.stop(t+.45); musicLevel(.27,.7);
   }
   function chirp(pitch = 1) {
     if (!AU.ctx) return; const ctx = AU.ctx, t = T();
@@ -152,7 +196,8 @@
     o.connect(bp); bp.connect(g); g.connect(AU.out); o.start(t); o.stop(t + .4);
   }
   $('#mute').onclick = () => {
-    AU.muted = !AU.muted; $('#mute').textContent = AU.muted ? '✕' : '♪';
+    AU.muted = !AU.muted; $('#mute').textContent = AU.muted ? '×' : '♪';
+    $('#mute').setAttribute('aria-pressed', String(AU.muted)); $('#mute').setAttribute('aria-label', AU.muted ? 'Включить звук' : 'Выключить звук');
     if (AU.ctx) AU.out.gain.setTargetAtTime(AU.muted ? 0 : .9, T(), .05);
   };
 
@@ -217,9 +262,12 @@
     go('#s-lights');
   }, { once: false });
 
+  $('#env').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#env').click(); } });
+
   // 2. garland
-  const ROWS = ['С ДНЁМ', 'РОЖДЕНИЯ,', 'НАТАЛИ'];
-  const BULB = ['#ff6b5e', '#ffc94d', '#7fd17a', '#5fb2ff', '#ff8fd1'];
+  const ROWS = ['С ДНЁМ', 'РОЖДЕНИЯ,', 'НАТАЛИ!'];
+  const BULB = ['#ff352e', '#ffb348', '#5ca9ff', '#ff5443', '#8fdb80'];
+  document.querySelectorAll('.festive-wire').forEach(w => { for (let i=0;i<15;i++) { const b=document.createElement('span'); b.style.setProperty('--c',BULB[i%BULB.length]); b.style.setProperty('--i',i); w.append(b); } });
   (function buildGarland() {
     const g = $('.garland'); let k = 0;
     for (const word of ROWS) {
@@ -233,74 +281,51 @@
       g.append(row);
     }
   })();
-  // optional photo slideshow behind the lights: drop 1.jpg, 2.jpg, ... into assets/photos/
-  const PHOTOS = [];
-  (async () => {
-    for (let i = 1; i <= 30; i++) {
-      const src = await new Promise(r => { const im = new Image(); im.onload = () => r(im.src); im.onerror = () => r(null); im.src = `../assets/photos/${i}.jpg`; });
-      if (!src) break; PHOTOS.push(src);
-    }
-  })();
-  let slideI = 0;
+  // The downloaded photographs are all included under assets/photos/.
+  const PHOTOS = [1,2,3,4,5,6,7,8].map(i => new URL(`photos/${i}.jpg`, ASSETS).href);
+  PHOTOS.forEach(src => { const im = new Image(); im.src = src; });
+  let slideI = 0, slideTimer = null;
   function nextSlide() {
-    if (!PHOTOS.length) return;
     const box = $('.slides'), im = document.createElement('img');
-    im.src = PHOTOS[slideI++ % PHOTOS.length]; box.append(im);
+    im.alt = ''; im.src = PHOTOS[slideI++ % PHOTOS.length]; box.append(im);
     requestAnimationFrame(() => requestAnimationFrame(() => im.classList.add('show')));
-    const old = [...box.children].slice(0, -1);
-    old.forEach(o => { o.classList.remove('show'); setTimeout(() => o.remove(), 1800); });
+    [...box.children].slice(0,-1).forEach(o => { o.classList.remove('show'); setTimeout(() => o.remove(), 1600); });
   }
-  const PENTA = [57, 60, 62, 64, 67, 69, 72, 74, 76, 79];
   ENTER['#s-lights'] = async () => {
     const bulbs = [...document.querySelectorAll('.bulb')];
     const flash = (b, ms = 260) => { b.classList.add('flash'); setTimeout(() => b.classList.remove('flash'), ms); };
-    await wait(1300);
-    for (let k = 0; k < bulbs.length; k++) {
-      bulbs[k].classList.add('on'); flash(bulbs[k], 300);
-      pluck(N(PENTA[k % 10]), .22);
-      await wait(k === 4 || k === 13 ? 520 : 270);
+    await wait(650);
+    if (window.NATALY_THEME && AU.ctx && !themeBuffer) await Promise.race([themeReady,wait(2500)]);
+    // Playback and the first visibly lit letter begin within the same JS tick.
+    startLightsMusic();
+    $('#s-lights').classList.add('ignited');
+    nextSlide(); slideTimer = setInterval(nextSlide, 3400);
+    for (let k=0;k<bulbs.length;k++) {
+      bulbs[k].classList.add('on'); flash(bulbs[k],300);
+      await wait(k===4 || k===13 ? 450 : 210);
     }
-    await wait(500);
-    musicLevel(.55, 3); startAmbient();
-    AU.hooks.arp = () => flash(bulbs[(Math.random() * bulbs.length) | 0], 320);
-    AU.hooks.chord = () => { nextSlide(); bulbs.forEach((b, i) => setTimeout(() => flash(b, 220), i * 35)); };
-    await wait(7600);
-    // the lights go wrong for a moment...
-    AU.hooks = {};
-    musicLevel(.12, .4);
-    const t0 = Date.now();
-    await new Promise(res => {
-      const iv = setInterval(() => {
-        bulbs.forEach(b => b.classList.toggle('dim', Math.random() < .55));
-        if (Date.now() - t0 > 1700) { clearInterval(iv); res(); }
-      }, 75);
-    });
-    bulbs.forEach(b => b.classList.add('dim'));
-    await wait(900);
-    bulbs.forEach(b => b.classList.remove('dim'));
-    bulbs.forEach(b => flash(b, 600));
-    musicLevel(.55, 1.5);
-    AU.hooks.arp = () => flash(bulbs[(Math.random() * bulbs.length) | 0], 320);
-    AU.hooks.chord = () => { nextSlide(); bulbs.forEach((b, i) => setTimeout(() => flash(b, 220), i * 35)); };
-    await wait(800);
+    await wait(700);
+    // A single short dip in light intensity, then a steady glow.
+    $('#s-lights').classList.add('signal-dip'); await wait(600);
+    $('#s-lights').classList.remove('signal-dip');
+    bulbs.forEach((b,i) => setTimeout(()=>flash(b,300),i*30));
     $('#lights-sub').classList.remove('hidden');
-    await wait(1000);
-    $('#to-cake').classList.remove('hidden');
+    await wait(450); $('#to-cake').classList.remove('hidden');
   };
-  $('#to-cake').onclick = () => { AU.hooks = {}; musicLevel(.3, 2); go('#s-cake'); };
+  $('#to-cake').onclick = () => { clearInterval(slideTimer); finishLightsMusic(); go('#s-cake'); };
 
   // 3. cake
   const candles = [];
   (function buildCake() {
     const cake = $('.cake');
-    // back row 10, front row 9 — on top tier (190px wide, centered in 280)
-    const rows = [{ n: 10, top: 42, x0: 54, dx: 19.2 }, { n: 9, top: 54, x0: 63.6, dx: 19.2 }];
+    // Two staggered rows anchored to the cake's photographed top.
+    const rows = [{ n: 10, top: 23, x0: 20, dx: 6.67 }, { n: 9, top: 35, x0: 23.33, dx: 6.67 }];
     for (const r of rows) for (let i = 0; i < r.n; i++) {
       const c = document.createElement('button');
-      c.className = 'candle'; c.setAttribute('aria-label', 'свеча');
-      c.style.left = (r.x0 + i * r.dx) + 'px'; c.style.top = r.top + 'px';
+      c.className = 'candle'; c.setAttribute('aria-label', `Задуть свечу ${candles.length + 1}`);
+      c.style.left = (r.x0 + i * r.dx) + '%'; c.style.top = r.top + '%'; c.style.setProperty('--i',candles.length);
       c.innerHTML = '<span class="smoke"></span><span class="stick"></span><span class="flame"></span>';
-      c.addEventListener('pointerdown', () => blowOut(c));
+      c.addEventListener('click', () => blowOut(c));
       cake.append(c); candles.push(c);
     }
   })();
@@ -310,7 +335,7 @@
   }
   function blowOut(c) {
     if (c.classList.contains('out') || done) return;
-    c.classList.add('out'); lit--; updCounter();
+    c.classList.add('out'); c.setAttribute('aria-pressed','true'); c.disabled = true; lit--; updCounter();
     if (navigator.vibrate) try { navigator.vibrate(8); } catch (e) {}
     if (lit === 0) allOut();
   }
@@ -329,8 +354,10 @@
   let stream, actx, raf;
   async function startMic() {
     const btn = $('#mic');
+    btn.disabled = true;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      if (done || current.id !== 's-cake') { stream.getTracks().forEach(t => t.stop()); return; }
       actx = new (window.AudioContext || window.webkitAudioContext)();
       const src = actx.createMediaStreamSource(stream);
       const an = actx.createAnalyser(); an.fftSize = 1024; src.connect(an);
@@ -365,120 +392,14 @@
   $('#to-cat').onclick = () => go('#s-cat');
 
   // 4. cat & wishes
-  const CAT_SVG = `
-<svg viewBox="0 0 240 270" xmlns="http://www.w3.org/2000/svg">
-<defs>
-  <radialGradient id="fur" cx="50%" cy="32%" r="72%"><stop offset="0" stop-color="#fffaf3"/><stop offset=".55" stop-color="#f5e4cf"/><stop offset="1" stop-color="#dcb990"/></radialGradient>
-  <radialGradient id="furH" cx="50%" cy="62%" r="66%"><stop offset="0" stop-color="#fffcf7"/><stop offset=".65" stop-color="#f4e2cb"/><stop offset="1" stop-color="#d9b68c"/></radialGradient>
-  <linearGradient id="tailG" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#ebd3b4"/><stop offset="1" stop-color="#cfa071"/></linearGradient>
-  <radialGradient id="iris" cx="50%" cy="42%" r="58%"><stop offset="0" stop-color="#f1e88c"/><stop offset=".5" stop-color="#b9c45a"/><stop offset="1" stop-color="#5d7a2a"/></radialGradient>
-  <linearGradient id="earIn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2a597"/><stop offset="1" stop-color="#f8dcd2"/></linearGradient>
-  <radialGradient id="noseG" cx="50%" cy="25%" r="75%"><stop offset="0" stop-color="#f6c0b5"/><stop offset="1" stop-color="#d4837a"/></radialGradient>
-  <clipPath id="clipL"><path d="M78 104 Q 92 86 109 101 Q 95 115 78 104 Z"/></clipPath>
-  <clipPath id="clipR"><path d="M162 104 Q 148 86 131 101 Q 145 115 162 104 Z"/></clipPath>
-</defs>
-<ellipse cx="120" cy="258" rx="80" ry="9" fill="#5a3f28" opacity=".1"/>
-<g class="tail"><path d="M162 240 C 212 238, 226 190, 204 150" fill="none" stroke="url(#tailG)" stroke-width="17" stroke-linecap="round"/>
-  <path d="M214 196 l-12 -3 M216 178 l-13 0 M211 162 l-12 3" stroke="#c99668" stroke-width="3" stroke-linecap="round" opacity=".55"/></g>
-<g class="body">
-  <path d="M120 128 C 76 130, 54 192, 60 236 C 64 254, 176 254, 180 236 C 186 192, 164 130, 120 128 Z" fill="url(#fur)" stroke="#dcbf9c" stroke-width="1.2"/>
-  <path d="M94 148 C 104 168, 136 168, 146 148 C 150 176, 142 204, 120 210 C 98 204, 90 176, 94 148 Z" fill="#fffdf9" opacity=".92"/>
-  <path d="M104 196 l4 8 l4 -7 l4 8 l4 -8 l4 8 l4 -7 l4 7" fill="none" stroke="#efe2d0" stroke-width="1.4" stroke-linejoin="round"/>
-  <path d="M62 200 C 66 186, 74 176, 82 170" fill="none" stroke="#cfa071" stroke-width="4" stroke-linecap="round" opacity=".35"/>
-  <path d="M178 200 C 174 186, 166 176, 158 170" fill="none" stroke="#cfa071" stroke-width="4" stroke-linecap="round" opacity=".35"/>
-  <g class="paw-l">
-    <path d="M91 196 C 89 220, 89 238, 91 248 L 115 248 C 117 236, 117 214, 113 196 Z" fill="url(#fur)" stroke="#dcbf9c" stroke-width="1.2"/>
-    <ellipse cx="103" cy="249" rx="15" ry="8.5" fill="#fffaf3" stroke="#dcbf9c" stroke-width="1.2"/>
-    <path d="M98 244 v7 M104 244 v8 M110 244 v7" stroke="#dcbf9c" stroke-width="1.2" stroke-linecap="round"/>
-  </g>
-  <g class="paw-r">
-    <path d="M127 196 C 123 214, 123 236, 125 248 L 149 248 C 151 238, 151 220, 149 196 Z" fill="url(#fur)" stroke="#dcbf9c" stroke-width="1.2"/>
-    <ellipse cx="137" cy="249" rx="15" ry="8.5" fill="#fffaf3" stroke="#dcbf9c" stroke-width="1.2"/>
-    <path d="M132 244 v7 M138 244 v8 M144 244 v7" stroke="#dcbf9c" stroke-width="1.2" stroke-linecap="round"/>
-  </g>
-</g>
-<g class="head">
-  <g class="ear-l">
-    <path d="M70 88 C 63 62, 61 40, 66 20 C 82 28, 98 44, 106 60 Z" fill="url(#furH)" stroke="#dcbf9c" stroke-width="1.2" stroke-linejoin="round"/>
-    <path d="M75 78 C 71 60, 70 46, 72 33 C 82 41, 92 51, 97 61 Z" fill="url(#earIn)"/>
-    <path d="M78 66 l-6 -8 M81 62 l-3 -10 M84 64 l1 -9" stroke="#fffaf3" stroke-width="1.3" stroke-linecap="round"/>
-  </g>
-  <g class="ear-r">
-    <path d="M170 88 C 177 62, 179 40, 174 20 C 158 28, 142 44, 134 60 Z" fill="url(#furH)" stroke="#dcbf9c" stroke-width="1.2" stroke-linejoin="round"/>
-    <path d="M165 78 C 169 60, 170 46, 168 33 C 158 41, 148 51, 143 61 Z" fill="url(#earIn)"/>
-    <path d="M162 66 l6 -8 M159 62 l3 -10 M156 64 l-1 -9" stroke="#fffaf3" stroke-width="1.3" stroke-linecap="round"/>
-  </g>
-  <path d="M64 116 L50 123 L62 128 L52 137 L70 137 Z" fill="#f2dcc0"/>
-  <path d="M176 116 L190 123 L178 128 L188 137 L170 137 Z" fill="#f2dcc0"/>
-  <path d="M60 112 C 56 74, 84 54, 120 54 C 156 54, 184 74, 180 112 C 182 126, 176 138, 166 146 C 150 158, 90 158, 74 146 C 64 138, 58 126, 60 112 Z" fill="url(#furH)" stroke="#dcbf9c" stroke-width="1.2"/>
-  <path d="M120 57 C 116 66, 116 75, 120 84 C 124 75, 124 66, 120 57 Z" fill="#cf9d6c" opacity=".55"/>
-  <path d="M106 60 C 103 66, 105 73, 110 79 C 110 71, 109 65, 106 60 Z" fill="#cf9d6c" opacity=".45"/>
-  <path d="M134 60 C 137 66, 135 73, 130 79 C 130 71, 131 65, 134 60 Z" fill="#cf9d6c" opacity=".45"/>
-  <path d="M64 100 l10 1 M63 108 l9 -1" stroke="#cf9d6c" stroke-width="2.4" stroke-linecap="round" opacity=".45"/>
-  <path d="M176 100 l-10 1 M177 108 l-9 -1" stroke="#cf9d6c" stroke-width="2.4" stroke-linecap="round" opacity=".45"/>
-  <g class="eyes">
-    <g class="lid">
-      <path d="M78 104 Q 92 86 109 101 Q 95 115 78 104 Z" fill="#fbf6e6"/>
-      <g clip-path="url(#clipL)"><g class="iris-l">
-        <circle cx="93" cy="100" r="11.5" fill="url(#iris)"/>
-        <ellipse class="pupil" cx="93" cy="100" rx="2.6" ry="8.5" fill="#1b140f"/>
-        <circle cx="97.5" cy="95.5" r="2.4" fill="#fff" opacity=".95"/><circle cx="89" cy="104" r="1.1" fill="#fff" opacity=".7"/>
-      </g></g>
-      <path d="M78 104 Q 92 86 109 101 Q 95 115 78 104 Z" fill="none" stroke="#4a3626" stroke-width="1.8" stroke-linejoin="round"/>
-    </g>
-    <g class="lid">
-      <path d="M162 104 Q 148 86 131 101 Q 145 115 162 104 Z" fill="#fbf6e6"/>
-      <g clip-path="url(#clipR)"><g class="iris-r">
-        <circle cx="147" cy="100" r="11.5" fill="url(#iris)"/>
-        <ellipse class="pupil" cx="147" cy="100" rx="2.6" ry="8.5" fill="#1b140f"/>
-        <circle cx="151.5" cy="95.5" r="2.4" fill="#fff" opacity=".95"/><circle cx="143" cy="104" r="1.1" fill="#fff" opacity=".7"/>
-      </g></g>
-      <path d="M162 104 Q 148 86 131 101 Q 145 115 162 104 Z" fill="none" stroke="#4a3626" stroke-width="1.8" stroke-linejoin="round"/>
-    </g>
-  </g>
-  <g class="happy" fill="none" stroke="#4a3626" stroke-width="2.4" stroke-linecap="round">
-    <path d="M80 103 Q 93 93 107 102"/><path d="M160 103 Q 147 93 133 102"/>
-  </g>
-  <ellipse cx="76" cy="120" rx="9" ry="5" fill="#f2b8ac" opacity=".35"/>
-  <ellipse cx="164" cy="120" rx="9" ry="5" fill="#f2b8ac" opacity=".35"/>
-  <ellipse cx="109" cy="127" rx="13" ry="9.5" fill="#fffdf9"/>
-  <ellipse cx="131" cy="127" rx="13" ry="9.5" fill="#fffdf9"/>
-  <path d="M113 115 L127 115 Q 128 119 120 124 Q 112 119 113 115 Z" fill="url(#noseG)"/>
-  <path d="M120 124 L120 128 M120 128 Q 116 134 110 131 M120 128 Q 124 134 130 131" fill="none" stroke="#6b4f3c" stroke-width="1.5" stroke-linecap="round"/>
-  <g fill="#c9a07a" opacity=".6"><circle cx="104" cy="124" r="1"/><circle cx="101" cy="128" r="1"/><circle cx="105" cy="130" r="1"/><circle cx="136" cy="124" r="1"/><circle cx="139" cy="128" r="1"/><circle cx="135" cy="130" r="1"/></g>
-  <g fill="none" stroke="#bda48a" stroke-width=".9" stroke-linecap="round" opacity=".85">
-    <path d="M100 125 Q 78 119 50 118"/><path d="M100 129 Q 76 128 48 132"/><path d="M101 132 Q 80 136 56 145"/>
-    <path d="M140 125 Q 162 119 190 118"/><path d="M140 129 Q 164 128 192 132"/><path d="M139 132 Q 160 136 184 145"/>
-  </g>
-  <path d="M84 150 Q 120 168 156 150" fill="none" stroke="#b5574b" stroke-width="6" stroke-linecap="round"/>
-  <circle cx="120" cy="164" r="6.5" fill="#e0b56e" stroke="#b98f4a" stroke-width="1"/>
-  <path d="M116 165 h8" stroke="#9a7438" stroke-width="1.2"/>
-</g>
-</svg>`;
-  const cat = $('.cat'); cat.innerHTML = CAT_SVG;
-  const csvg = cat.querySelector('svg');
-  const irisL = cat.querySelector('.iris-l'), irisR = cat.querySelector('.iris-r');
-  const pupils = [...cat.querySelectorAll('.pupil')];
-  const earL = cat.querySelector('.ear-l'), earR = cat.querySelector('.ear-r'), pawR = cat.querySelector('.paw-r');
-  const laser = $('#laser');
-  let laserOn = false, lastLook = 0;
-
+  const cat = $('.cat'), laser = $('#laser');
+  let laserOn = false;
   function lookAt(x, y) {
-    const r = csvg.getBoundingClientRect(), k = r.width / 240;
-    [[irisL, 93], [irisR, 147]].forEach(([el, cx]) => {
-      const ex = r.left + cx * k, ey = r.top + 100 * k;
-      const dx = x - ex, dy = y - ey, d = Math.hypot(dx, dy) || 1, m = Math.min(4.5, d / 25);
-      el.setAttribute('transform', `translate(${(dx / d * m).toFixed(2)} ${(dy / d * m * .7).toFixed(2)})`);
-    });
+    const r = cat.getBoundingClientRect();
+    const dx = (x - (r.left+r.width/2))/Math.max(r.width,1);
+    cat.style.setProperty('--look', Math.max(-7, Math.min(7, dx*7)) + 'deg');
   }
-  function dilate(big) { pupils.forEach(p => { p.style.rx = big ? '6.5px' : '2.6px'; p.style.ry = big ? '9.5px' : '8.5px'; }); }
-  // idle: look around on its own
-  setInterval(() => {
-    if (current && current.id === 's-cat' && Date.now() - lastLook > 2500) {
-      const r = csvg.getBoundingClientRect();
-      lookAt(r.left + r.width * (Math.random() * 1.6 - .3), r.top + r.height * (Math.random() * .8));
-    }
-  }, 1800);
+  function dilate(big) { cat.classList.toggle('excited',big); }
 
   const heart = (x, y) => {
     const h = document.createElement('span'); h.className = 'heart';
@@ -511,23 +432,24 @@
     if (wi === WISHES.length) { $('#cat-sub').textContent = 'Все 19 — твои. Кот доволен.'; burst(90, .5, .55); }
     if (wi >= 3) $('#to-letter').classList.remove('hidden');
   }
-  function twitch(ear) { ear.classList.remove('twitch'); void ear.getBBox(); ear.classList.add('twitch'); setTimeout(() => ear.classList.remove('twitch'), 500); chirp(1.3); }
+  cat.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); nextWish(); } });
 
-  // pointer: tap = wish, stroke = purr, ears = twitch
+  // pointer: tap = wish, stroke = purr
   let down = null, moved = 0, purring = false, purrT;
   cat.addEventListener('pointerdown', e => {
     if (laserOn) return;
-    down = { x: e.clientX, y: e.clientY, t: Date.now(), target: e.target }; moved = 0;
+    down = { x: e.clientX, y: e.clientY, t: Date.now(), lastX: e.clientX, lastY: e.clientY }; moved = 0;
     try { cat.setPointerCapture(e.pointerId); } catch (_) {}
   });
   cat.addEventListener('pointermove', e => {
     if (!down || laserOn) return;
-    moved += Math.hypot(e.movementX || 0, e.movementY || 0);
+    moved += Math.hypot(e.clientX-down.lastX,e.clientY-down.lastY); down.lastX=e.clientX; down.lastY=e.clientY;
     if (moved > 50 && !purring) {
       purring = true; cat.classList.add('purring'); purrStart();
       $('#cat-sub').textContent = 'Мррр… гладь ещё 🤍';
     }
     if (purring) {
+      if (!purr) purrStart();
       clearTimeout(purrT);
       if (Math.random() < .12) heart(e.clientX, e.clientY - 20);
       if (navigator.vibrate && Math.random() < .2) try { navigator.vibrate(15); } catch (_) {}
@@ -536,29 +458,24 @@
   const release = () => {
     if (!down) return;
     const wasTap = !purring && moved < 14;
-    const tgt = down.target; down = null;
-    if (wasTap) {
-      if (tgt.closest && tgt.closest('.ear-l')) twitch(earL);
-      else if (tgt.closest && tgt.closest('.ear-r')) twitch(earR);
-      else nextWish();
-    }
+    down = null;
+    if (wasTap) nextWish();
     if (purring) purrT = setTimeout(() => { purring = false; cat.classList.remove('purring'); purrStop(); }, 900);
   };
   cat.addEventListener('pointerup', release);
-  cat.addEventListener('pointercancel', release);
+  cat.addEventListener('pointercancel', () => { down=null; if (purring) { purring=false; cat.classList.remove('purring'); purrStop(); } });
 
   // laser pointer mode
   let swipeAt = 0;
   document.addEventListener('pointermove', e => {
     if (!current || current.id !== 's-cat') return;
-    lastLook = Date.now();
     lookAt(e.clientX, e.clientY);
     if (!laserOn) return;
     laser.style.left = e.clientX + 'px'; laser.style.top = e.clientY + 'px'; laser.classList.add('on');
     const r = cat.getBoundingClientRect();
     const near = e.clientX > r.left - 40 && e.clientX < r.right + 40 && e.clientY > r.top + r.height * .55 && e.clientY < r.bottom + 60;
     if (near && Date.now() - swipeAt > 700) {
-      swipeAt = Date.now(); pawR.classList.remove('swipe'); void pawR.getBBox(); pawR.classList.add('swipe');
+      swipeAt = Date.now(); cat.classList.remove('swipe'); void cat.offsetWidth; cat.classList.add('swipe'); setTimeout(()=>cat.classList.remove('swipe'),550);
       if (Math.random() < .5) bubble('!');
     }
   });
@@ -575,7 +492,7 @@
     $('#cat-sub').innerHTML = laserOn ? 'Води пальцем по экрану — кот охотится.<br>Подведи точку к его лапам 🐾' : 'Нажми на кота — пожелание.<br>Проведи по нему пальцем — замурчит.';
     if (!laserOn) laser.classList.remove('on');
   };
-  $('#to-letter').onclick = () => { if (laserOn) $('#laser-btn').click(); go('#s-letter'); };
+  $('#to-letter').onclick = () => { if (laserOn) $('#laser-btn').click(); clearTimeout(purrT); purring=false; purrStop(); cat.classList.remove('purring'); go('#s-letter'); };
   // 5. letter
   (function buildLetter() {
     const l = $('.letter');
@@ -583,6 +500,7 @@
     if (FROM) { const p = document.createElement('p'); p.className = 'sign'; p.textContent = '— ' + FROM; l.append(p); }
   })();
   ENTER['#s-letter'] = async () => {
+    letterMusic();
     await wait(700);
     for (const p of document.querySelectorAll('.letter p')) { p.classList.add('show'); await wait(1300); }
     burst(80, .5, .2);
@@ -590,5 +508,6 @@
   };
   $('#again').onclick = () => location.reload();
 
+  document.querySelectorAll('.scene').forEach(s=>s.inert=true);
   go('#s-intro');
 })();
