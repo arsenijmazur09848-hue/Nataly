@@ -4,10 +4,22 @@
 
 ## Варианты
 
-- `/` и `/b/` - основная ссылка
+**Открытка:** https://arsenijmazur09848-hue.github.io/Nataly/
 
+## Структура
 
-Обе версии используют общие `assets/app.js`, `assets/style.css` и `assets/theme.js`. Для локального просмотра со звуком запусти `python3 -m http.server 8000` и перейти по `http://localhost:8000/`. Для микрофона требуется HTTPS (или localhost) и разрешение пользователя. Свечи можно гасить обычными касаниями.
+```
+index.html            основная открытка
+a.html                дружеский вариант
+assets/
+  app.js · style.css · theme.js
+  audio/              theme.mp3, purr.mp3
+  images/             cake.webp, kitten.webp, hawkins.webp
+  photos/             1.jpg–8.jpg, SOURCES.md
+versions/             старые версии
+```
+
+`a.html` использует общие `assets/app.js`, `assets/style.css` и `assets/theme.js`. Для локального просмотра со звуком запусти `python3 -m http.server 8000` и перейти по `http://localhost:8000/`. Для микрофона требуется HTTPS (или localhost) и разрешение пользователя. Свечи можно гасить обычными касаниями.
 
 ## Музыка и звуки
 
